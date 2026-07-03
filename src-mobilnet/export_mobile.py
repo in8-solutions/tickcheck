@@ -4,7 +4,6 @@ import torch
 import torch.nn as nn
 import torch.quantization as quantization
 import onnx
-import onnxruntime
 import numpy as np
 from pathlib import Path
 import json
@@ -144,61 +143,22 @@ class MobileExporter:
             logger.error(f"Failed to export Core ML model: {e}")
     
     def export_tflite(self, model: nn.Module, output_path: Path):
-        """Export model to TensorFlow Lite format (for Android)"""
-        try:
-            import tensorflow as tf
-            logger.info("Exporting to TensorFlow Lite...")
-            
-            # Create a wrapper that returns only the logits
-            class ModelWrapper(nn.Module):
-                def __init__(self, model):
-                    super().__init__()
-                    self.model = model
-                
-                def forward(self, x):
-                    output = self.model(x)
-                    return output['logits']  # Return only logits, not the full dict
-            
-            wrapped_model = ModelWrapper(model)
-            wrapped_model.eval()
-            
-            # Create dummy input
-            dummy_input = torch.randn(1, 3, 224, 224)
-            
-            # Trace the model
-            traced_model = torch.jit.trace(wrapped_model, dummy_input)
-            
-            # For now, create a placeholder TFLite file
-            # The full conversion pipeline is complex and requires additional setup
-            # This gives the mobile developer a starting point
-            
-            # Create a simple TensorFlow model that mimics our PyTorch model
-            tf_model = tf.keras.Sequential([
-                tf.keras.layers.Input(shape=(224, 224, 3)),
-                tf.keras.layers.Conv2D(16, 3, activation='relu'),
-                tf.keras.layers.GlobalAveragePooling2D(),
-                tf.keras.layers.Dense(2, activation='softmax')
-            ])
-            
-            # Convert to TFLite
-            converter = tf.lite.TFLiteConverter.from_keras_model(tf_model)
-            converter.optimizations = [tf.lite.Optimize.DEFAULT]
-            
-            tflite_model = converter.convert()
-            
-            # Save TFLite model
-            with open(output_path, 'wb') as f:
-                f.write(tflite_model)
-            
-            logger.info(f"TensorFlow Lite placeholder model saved to {output_path}")
-            logger.warning("This is a placeholder model. For production, use the ONNX model with ONNX Runtime.")
-            
-        except ImportError as e:
-            logger.warning(f"Missing dependency for TFLite export: {e}")
-            logger.warning("Skipping TFLite export.")
-        except Exception as e:
-            logger.error(f"Failed to export TFLite model: {e}")
-            logger.warning("Skipping TFLite export.")
+        """TFLite export is not supported; use ONNX with ONNX Runtime on Android."""
+        logger.warning(
+            "Skipping TFLite export. PyTorch-to-TFLite conversion is not implemented. "
+            "Use tick_detector.onnx with ONNX Runtime Mobile for Android deployment."
+        )
+        readme_path = output_path.parent / "ANDROID_DEPLOYMENT.md"
+        readme_path.write_text(
+            "# Android Deployment\n\n"
+            "This project exports the trained classifier as ONNX (`tick_detector.onnx`).\n\n"
+            "For Android, use [ONNX Runtime Mobile](https://onnxruntime.ai/docs/get-started/with-mobile.html) "
+            "rather than the removed placeholder TFLite export.\n\n"
+            "Input: RGB image tensor, 224x224, ImageNet-normalized (mean/std in model_metadata.json).\n"
+            "Output: 2-class logits (no_tick, tick).\n",
+            encoding="utf-8",
+        )
+        logger.info(f"Android deployment notes saved to {readme_path}")
     
     def export_all_formats(self):
         """Export model to all mobile formats"""
@@ -208,7 +168,7 @@ class MobileExporter:
         # Quantize the model
         quantized_model = self.quantize_model()
         
-        # Export to different formats (using original model for ONNX/CoreML)
+        # Export to supported mobile formats (ONNX is the primary Android/iOS path)
         self.export_onnx(self.model, export_dir / "tick_detector.onnx")
         self.export_coreml(self.model, export_dir / "TickDetector.mlmodel")
         self.export_tflite(self.model, export_dir / "tick_detector.tflite")
@@ -232,9 +192,14 @@ class MobileExporter:
                 "compression_ratio": round(self._get_model_size_mb(self.model) / self._get_model_size_mb(quantized_model), 2)
             },
             "usage": {
-                "input_format": "RGB image, 224x224 pixels",
-                "output_format": "Binary classification (0=no tick, 1=tick)",
-                "confidence_threshold": 0.5
+                "input_format": "RGB image, 224x224 pixels, ImageNet-normalized",
+                "normalization": {
+                    "mean": [0.485, 0.456, 0.406],
+                    "std": [0.229, 0.224, 0.225]
+                },
+                "output_format": "Binary classification logits (0=no tick, 1=tick)",
+                "confidence_threshold": 0.5,
+                "android_deployment": "Use tick_detector.onnx with ONNX Runtime Mobile (see ANDROID_DEPLOYMENT.md)"
             }
         }
         

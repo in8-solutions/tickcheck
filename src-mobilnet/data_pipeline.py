@@ -12,7 +12,6 @@ from PIL import Image
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
 from pathlib import Path
-import cv2
 from typing import List, Tuple, Dict, Optional
 import logging
 
@@ -20,6 +19,151 @@ from config import DATA_CONFIG, AUGMENTATION_CONFIG
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+MAX_NEGATIVE_CROP_OVERLAP = 0.1
+NEGATIVE_CROP_MAX_ATTEMPTS = 50
+
+
+def crop_bbox_overlap_ratio(
+    crop_coords: Tuple[int, int, int, int],
+    bboxes: List[List[float]],
+) -> float:
+    """Return the fraction of crop area overlapping any bounding box."""
+    x1, y1, x2, y2 = crop_coords
+    crop_area = (x2 - x1) * (y2 - y1)
+    if crop_area <= 0:
+        return 1.0
+
+    total_overlap_area = 0.0
+    for bbox in bboxes:
+        tx, ty, tw, th = bbox
+        ix1 = max(x1, tx)
+        iy1 = max(y1, ty)
+        ix2 = min(x2, tx + tw)
+        iy2 = min(y2, ty + th)
+
+        if ix1 < ix2 and iy1 < iy2:
+            total_overlap_area += (ix2 - ix1) * (iy2 - iy1)
+
+    return total_overlap_area / crop_area
+
+
+def preprocess_for_inference(image_rgb: np.ndarray, mode: str = 'val') -> torch.Tensor:
+    """Apply the same transforms used during training/validation."""
+    transform = get_transforms(mode)
+    transformed = transform(image=image_rgb)
+    return transformed['image']
+
+
+def _append_negative_sample(
+    samples: List[Dict],
+    img_path: Path,
+    crop_coords: Tuple[int, int, int, int],
+    **extra_fields,
+) -> None:
+    sample = {
+        'image_path': img_path,
+        'crop_coords': crop_coords,
+        'label': 0,
+        'original_bbox': None,
+    }
+    sample.update(extra_fields)
+    samples.append(sample)
+
+
+def create_random_negative_crops(
+    samples: List[Dict],
+    img_path: Path,
+    img_width: int,
+    img_height: int,
+    count: int,
+    bboxes: Optional[List[List[float]]] = None,
+) -> int:
+    """Create random negative crops, optionally rejecting bbox overlap."""
+    created = 0
+    for _ in range(count):
+        crop_size = min(img_width, img_height) // 2
+        if crop_size < 50:
+            crop_size = min(img_width, img_height)
+        if crop_size <= 0:
+            break
+
+        if bboxes is None:
+            x1 = random.randint(0, max(0, img_width - crop_size))
+            y1 = random.randint(0, max(0, img_height - crop_size))
+            x2 = x1 + crop_size
+            y2 = y1 + crop_size
+            if x2 > img_width or y2 > img_height:
+                continue
+            _append_negative_sample(samples, img_path, (x1, y1, x2, y2))
+            created += 1
+            continue
+
+        for _ in range(NEGATIVE_CROP_MAX_ATTEMPTS):
+            x1 = random.randint(0, max(0, img_width - crop_size))
+            y1 = random.randint(0, max(0, img_height - crop_size))
+            x2 = x1 + crop_size
+            y2 = y1 + crop_size
+            if x2 > img_width or y2 > img_height:
+                continue
+
+            crop_coords = (x1, y1, x2, y2)
+            if crop_bbox_overlap_ratio(crop_coords, bboxes) < MAX_NEGATIVE_CROP_OVERLAP:
+                _append_negative_sample(samples, img_path, crop_coords)
+                created += 1
+                break
+
+    return created
+
+
+def create_single_tick_edge_negatives(
+    samples: List[Dict],
+    img_path: Path,
+    img_width: int,
+    img_height: int,
+    bbox: List[float],
+) -> int:
+    """Create edge-based negative crops for single-tick images."""
+    tx, ty, tw, th = bbox
+    target_size = 250
+    created = 0
+
+    edge_regions = []
+
+    if tx >= target_size:
+        edge_regions.append((
+            (tx - target_size, max(0, ty - target_size // 2), tx,
+             min(img_height, ty + th + target_size // 2)),
+            {'flip_horizontal': True},
+        ))
+
+    if tx + tw + target_size <= img_width:
+        edge_regions.append((
+            (tx + tw, max(0, ty - target_size // 2), tx + tw + target_size,
+             min(img_height, ty + th + target_size // 2)),
+            {'flip_horizontal': True},
+        ))
+
+    if ty >= target_size:
+        edge_regions.append((
+            (max(0, tx - target_size // 2), ty - target_size,
+             min(img_width, tx + tw + target_size // 2), ty),
+            {'flip_vertical': True},
+        ))
+
+    if ty + th + target_size <= img_height:
+        edge_regions.append((
+            (max(0, tx - target_size // 2), ty + th,
+             min(img_width, tx + tw + target_size // 2), ty + th + target_size),
+            {'flip_vertical': True},
+        ))
+
+    for (x1, y1, x2, y2), flip_kwargs in edge_regions:
+        if (x2 - x1) >= target_size // 2 and (y2 - y1) >= target_size // 2:
+            _append_negative_sample(samples, img_path, (x1, y1, x2, y2), **flip_kwargs)
+            created += 1
+
+    return created
 
 
 class TickBinaryDataset(Dataset):
@@ -120,114 +264,38 @@ class TickBinaryDataset(Dataset):
             
             # Create negative samples from images without ticks or random crops
             if len(image_annotations) == 0:
-                # Image has no ticks - create multiple negative samples
-                for _ in range(self.negative_crops_per_image):
-                    # Generate random crop
-                    crop_size = min(img_width, img_height) // 2
-                    if crop_size < 50:
-                        crop_size = min(img_width, img_height)
-                    
-                    x1 = random.randint(0, max(0, img_width - crop_size))
-                    y1 = random.randint(0, max(0, img_height - crop_size))
-                    x2 = x1 + crop_size
-                    y2 = y1 + crop_size
-                    
-                    # Ensure valid coordinates
-                    if x2 > img_width or y2 > img_height:
-                        continue
-                    
-                    samples.append({
-                        'image_path': img_path,
-                        'crop_coords': (x1, y1, x2, y2),
-                        'label': 0,  # no tick
-                        'original_bbox': None
-                    })
+                create_random_negative_crops(
+                    samples,
+                    img_path,
+                    img_width,
+                    img_height,
+                    self.negative_crops_per_image,
+                )
+            elif len(image_annotations) == 1:
+                create_single_tick_edge_negatives(
+                    samples,
+                    img_path,
+                    img_width,
+                    img_height,
+                    image_annotations[0]['bbox'],
+                )
             else:
-                # Image has ticks - create negative samples using edge-based approach
-                # For single-tick images, create negative regions extending away from the tick
-                
-                negative_samples_created = 0
-                target_negative_samples = self.negative_crops_per_image
-                target_size = 250  # Target size for negative regions
-                
-                # Only process single-tick images for this approach
-                if len(image_annotations) == 1:
-                    bbox = image_annotations[0]['bbox']
-                    tx, ty, tw, th = bbox
-                    
-                    # Try to create negative regions for each edge of the bounding box
-                    # Each region extends away from the tick (flipped approach)
-                    
-                    # 1. Left edge - extend left (horizontally flipped)
-                    if tx >= target_size:
-                        x1 = tx - target_size
-                        y1 = max(0, ty - target_size // 2)
-                        x2 = tx
-                        y2 = min(img_height, ty + th + target_size // 2)
-                        
-                        if y2 - y1 >= target_size // 2:  # Ensure minimum height
-                            samples.append({
-                                'image_path': img_path,
-                                'crop_coords': (x1, y1, x2, y2),
-                                'label': 0,  # no tick
-                                'original_bbox': None,
-                                'flip_horizontal': True  # Flip to avoid edge bias
-                            })
-                            negative_samples_created += 1
-                    
-                    # 2. Right edge - extend right (horizontally flipped)
-                    if tx + tw + target_size <= img_width:
-                        x1 = tx + tw
-                        y1 = max(0, ty - target_size // 2)
-                        x2 = tx + tw + target_size
-                        y2 = min(img_height, ty + th + target_size // 2)
-                        
-                        if y2 - y1 >= target_size // 2:  # Ensure minimum height
-                            samples.append({
-                                'image_path': img_path,
-                                'crop_coords': (x1, y1, x2, y2),
-                                'label': 0,  # no tick
-                                'original_bbox': None,
-                                'flip_horizontal': True  # Flip to avoid edge bias
-                            })
-                            negative_samples_created += 1
-                    
-                    # 3. Top edge - extend up (vertically flipped)
-                    if ty >= target_size:
-                        x1 = max(0, tx - target_size // 2)
-                        y1 = ty - target_size
-                        x2 = min(img_width, tx + tw + target_size // 2)
-                        y2 = ty
-                        
-                        if x2 - x1 >= target_size // 2:  # Ensure minimum width
-                            samples.append({
-                                'image_path': img_path,
-                                'crop_coords': (x1, y1, x2, y2),
-                                'label': 0,  # no tick
-                                'original_bbox': None,
-                                'flip_vertical': True  # Flip to avoid edge bias
-                            })
-                            negative_samples_created += 1
-                    
-                    # 4. Bottom edge - extend down (vertically flipped)
-                    if ty + th + target_size <= img_height:
-                        x1 = max(0, tx - target_size // 2)
-                        y1 = ty + th
-                        x2 = min(img_width, tx + tw + target_size // 2)
-                        y2 = ty + th + target_size
-                        
-                        if x2 - x1 >= target_size // 2:  # Ensure minimum width
-                            samples.append({
-                                'image_path': img_path,
-                                'crop_coords': (x1, y1, x2, y2),
-                                'label': 0,  # no tick
-                                'original_bbox': None,
-                                'flip_vertical': True  # Flip to avoid edge bias
-                            })
-                            negative_samples_created += 1
-                
-                # Note: Some images may not be able to create the full target number of negative samples
-                # This is expected for small images or images where ticks take up most of the space
+                tick_bboxes = [ann['bbox'] for ann in image_annotations]
+                created = create_random_negative_crops(
+                    samples,
+                    img_path,
+                    img_width,
+                    img_height,
+                    self.negative_crops_per_image,
+                    bboxes=tick_bboxes,
+                )
+                if created < self.negative_crops_per_image:
+                    logger.debug(
+                        "Created %d/%d negative crops for multi-tick image %s",
+                        created,
+                        self.negative_crops_per_image,
+                        img_path.name,
+                    )
         
 
         return samples

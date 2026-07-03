@@ -14,6 +14,7 @@ import logging
 
 from model import create_model
 from config import MODEL_CONFIG, OUTPUT_CONFIG
+from data_pipeline import preprocess_for_inference
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
@@ -80,17 +81,10 @@ class WindowedEvaluator:
         return windows, positions
     
     def preprocess_window(self, window: np.ndarray) -> torch.Tensor:
-        """Preprocess a window for model inference"""
-        # Resize to model input size
-        resized = cv2.resize(window, (self.model_input_size, self.model_input_size))
-        
-        # Convert to tensor and normalize
-        tensor = torch.from_numpy(resized).permute(2, 0, 1).float() / 255.0
-        
-        # Add batch dimension
-        tensor = tensor.unsqueeze(0)
-        
-        return tensor
+        """Preprocess a window for model inference using the same pipeline as training."""
+        window_rgb = cv2.cvtColor(window, cv2.COLOR_BGR2RGB)
+        tensor = preprocess_for_inference(window_rgb, mode='val')
+        return tensor.unsqueeze(0)
     
     def predict_window(self, window_tensor: torch.Tensor) -> float:
         """Run model inference on a single window"""
