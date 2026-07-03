@@ -27,6 +27,16 @@ The mobile implementation transforms object detection annotations into binary cl
 2. **EfficientNet-B0**: ~8.5 MB, <100ms inference  
 3. **Lightweight Custom**: ~2.5 MB, <30ms inference
 
+## Local Training
+
+Annotations are in git; images are copied locally before training. See [../docs/local_training_setup.md](../docs/local_training_setup.md).
+
+```bash
+# From repo root
+./scripts/populate_workspace.sh /path/to/image/source
+./scripts/train_local.sh
+```
+
 ## Quick Start
 
 ### 1. Quick Test

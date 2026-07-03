@@ -7,8 +7,20 @@ from pathlib import Path
 
 # Base paths
 BASE_DIR = Path(__file__).parent.parent
-DATA_DIR = BASE_DIR / "data"
-OUTPUT_DIR = BASE_DIR / "outputs" / "mobile"
+
+
+def _path_from_env(env_var: str, default: Path) -> Path:
+    """Resolve a path from an environment variable or fall back to the default."""
+    value = os.environ.get(env_var)
+    if value:
+        return Path(value).expanduser().resolve()
+    return default
+
+
+# Override with TICKCHECK_DATA_DIR / TICKCHECK_OUTPUT_DIR on the GPU training box.
+# Annotations ship with the repo; images are populated locally via scripts/populate_workspace.sh
+DATA_DIR = _path_from_env("TICKCHECK_DATA_DIR", BASE_DIR / "data")
+OUTPUT_DIR = _path_from_env("TICKCHECK_OUTPUT_DIR", BASE_DIR / "outputs" / "mobile")
 
 # Data configuration
 DATA_CONFIG = {

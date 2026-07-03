@@ -10,6 +10,16 @@ This is a **binary classifier** that distinguishes between:
 
 The system uses a RetinaNet model with ResNet50 backbone for object detection, trained to identify tick instances in images.
 
+## Local training (images stay off GitHub)
+
+Annotations ship with the repo; **images are populated locally** on your GPU box via `scripts/populate_workspace.sh` (wraps `src/import_images.py`). See [docs/local_training_setup.md](docs/local_training_setup.md) for the DGX + GPU box workflow.
+
+```bash
+cp config.local.env.example config.local.env
+./scripts/populate_workspace.sh /mnt/nas/tickcheck/chunks
+./scripts/train_local.sh
+```
+
 ## Setup
 
 1. Install system dependencies:
