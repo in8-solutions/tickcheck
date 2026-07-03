@@ -64,8 +64,8 @@ class MobileTickClassifier(nn.Module):
                 nn.Sigmoid()
             )
         
-        # Initialize weights
-        self._initialize_weights()
+        # Initialize only the new head layers; preserve pretrained backbone weights
+        self._initialize_classifier_weights()
         
         logger.info(f"Created {architecture} model with {self._count_parameters()} parameters")
     
@@ -87,19 +87,24 @@ class MobileTickClassifier(nn.Module):
         
         return backbone
     
-    def _initialize_weights(self):
-        """Initialize model weights"""
-        for m in self.modules():
-            if isinstance(m, nn.Conv2d):
-                nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
-                if m.bias is not None:
+    def _initialize_classifier_weights(self):
+        """Initialize classifier head (and optional attention), preserving backbone weights."""
+        modules_to_init = [self.classifier]
+        if self.use_attention:
+            modules_to_init.append(self.attention)
+
+        for module in modules_to_init:
+            for m in module.modules():
+                if isinstance(m, nn.Conv2d):
+                    nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+                    if m.bias is not None:
+                        nn.init.constant_(m.bias, 0)
+                elif isinstance(m, nn.BatchNorm2d):
+                    nn.init.constant_(m.weight, 1)
                     nn.init.constant_(m.bias, 0)
-            elif isinstance(m, nn.BatchNorm2d):
-                nn.init.constant_(m.weight, 1)
-                nn.init.constant_(m.bias, 0)
-            elif isinstance(m, nn.Linear):
-                nn.init.normal_(m.weight, 0, 0.01)
-                nn.init.constant_(m.bias, 0)
+                elif isinstance(m, nn.Linear):
+                    nn.init.normal_(m.weight, 0, 0.01)
+                    nn.init.constant_(m.bias, 0)
     
     def _count_parameters(self) -> int:
         """Count total trainable parameters"""
